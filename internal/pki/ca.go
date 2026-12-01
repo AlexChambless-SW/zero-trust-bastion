@@ -8,6 +8,7 @@ import (
 	"encoding/asn1"
 	"fmt"
 	"math/big"
+	"net"
 	"time"
 )
 
@@ -137,6 +138,44 @@ func (a *Authority) MintClientCert(userEmail, targetHost, role, sessionID string
 	cert, err := x509.ParseCertificate(certDER)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse client cert: %w", err)
+	}
+
+	return cert, priv, nil
+}
+
+// MintServerCert issues a TLS server certificate for the Data Plane proxy.
+func (a *Authority) MintServerCert(dnsNames []string, ipAddresses []net.IP, ttl time.Duration) (*x509.Certificate, ed25519.PrivateKey, error) {
+	now := a.Clock.Now()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate server key: %w", err)
+	}
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate serial: %w", err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "Zero-Trust Data Plane Proxy"},
+		NotBefore:    now.Add(-10 * time.Second),
+		NotAfter:     now.Add(ttl),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     dnsNames,
+		IPAddresses:  ipAddresses,
+	}
+
+	certDER, err := x509.CreateCertificate(rand.Reader, template, a.IntermediateCert, pub, a.IntermediateKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sign server cert: %w", err)
+	}
+
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse server cert: %w", err)
 	}
 
 	return cert, priv, nil
