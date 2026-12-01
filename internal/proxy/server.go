@@ -13,14 +13,16 @@ import (
 	"time"
 
 	"github.com/AlexChambless-SW/Project/internal/pki"
+	"github.com/AlexChambless-SW/Project/internal/policy"
 )
 
 // Server is the Zero-Trust Data Plane proxy that terminates mTLS connections,
-// verifies ephemeral client certificates, and relays authorized TCP streams.
+// verifies ephemeral client certificates, enforces ABAC policies, and relays authorized TCP streams.
 type Server struct {
 	ListenAddr string
 	ServerCert tls.Certificate
 	Verifier   *pki.Verifier
+	Policy     *policy.Engine
 	Logger     *slog.Logger
 
 	// DialBackend allows tests to inject mock targets or custom dialers.
@@ -31,7 +33,7 @@ type Server struct {
 }
 
 // NewServer configures a hardened mTLS Data Plane proxy.
-func NewServer(listenAddr string, serverCert tls.Certificate, verifier *pki.Verifier, logger *slog.Logger) *Server {
+func NewServer(listenAddr string, serverCert tls.Certificate, verifier *pki.Verifier, pol *policy.Engine, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -39,6 +41,7 @@ func NewServer(listenAddr string, serverCert tls.Certificate, verifier *pki.Veri
 		ListenAddr: listenAddr,
 		ServerCert: serverCert,
 		Verifier:   verifier,
+		Policy:     pol,
 		Logger:     logger,
 		DialBackend: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 5 * time.Second}
@@ -63,8 +66,16 @@ func (s *Server) Start(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("parse client cert: %w", err)
 			}
-			_, err = s.Verifier.VerifyClientCert(cert)
-			return err
+			claims, err := s.Verifier.VerifyClientCert(cert)
+			if err != nil {
+				return err
+			}
+			if s.Policy != nil {
+				if err := s.Policy.Evaluate(claims); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 
@@ -130,6 +141,13 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	if err != nil {
 		s.Logger.Warn("post-handshake claim extraction failed", "error", err)
 		return
+	}
+
+	if s.Policy != nil {
+		if err := s.Policy.Evaluate(claims); err != nil {
+			s.Logger.Warn("session blocked by policy", "session_id", claims.SessionID, "user", claims.UserEmail, "error", err)
+			return
+		}
 	}
 
 	s.Logger.Info("session started",
