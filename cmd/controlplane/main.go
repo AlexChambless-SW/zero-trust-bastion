@@ -15,6 +15,7 @@ import (
 	"github.com/AlexChambless-SW/Project/internal/policy"
 )
 
+// Define the JSON wire contract between the CLI client and the control plane
 type IssueRequest struct {
 	UserEmail  string `json:"user_email"`
 	TargetHost string `json:"target_host"`
@@ -27,9 +28,11 @@ type IssueResponse struct {
 	ExpiresAt     string `json:"expires_at"`
 }
 
+// Bootstrap the PKI authority at startup and write the CA trust bundle and data plane server cert
 func main() {
+	
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-
+	
 	ca, err := pki.NewAuthority(pki.RealClock{})
 	if err != nil {
 		logger.Error("failed to initialize PKI authority", "error", err)
@@ -66,7 +69,10 @@ func main() {
 		},
 	}, pki.RealClock{})
 
+	// Creates an HTTP router to handle incoming request to the control plane
 	mux := http.NewServeMux()
+
+	// Registers the HTTP handler for minting short lived client certificates
 	mux.HandleFunc("POST /issue-cert", func(w http.ResponseWriter, r *http.Request) {
 		var req IssueRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -74,6 +80,7 @@ func main() {
 			return
 		}
 
+		// Generates a unique session ID and bundles the user's email, target, role, and session ID into claims for policy evaluation
 		sessionID := fmt.Sprintf("sess-%d", time.Now().UnixNano())
 		claims := &pki.VerifiedClaims{
 			UserEmail:  req.UserEmail,
@@ -88,7 +95,7 @@ func main() {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
-
+		// Sets a short 5 minute liftime on the isssued client certificate
 		ttl := 5 * time.Minute
 		cert, privKey, err := ca.MintClientCert(req.UserEmail, req.TargetHost, req.Role, sessionID, ttl)
 		if err != nil {
@@ -96,6 +103,9 @@ func main() {
 			return
 		}
 
+
+		// Encodes the private key into PKCS#8 
+		
 		privBytes, err := x509.MarshalPKCS8PrivateKey(privKey)
 		if err != nil {
 			http.Error(w, "failed to encode private key", http.StatusInternalServerError)
@@ -105,6 +115,8 @@ func main() {
 		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
 
+
+		// Records log entry
 		logger.Info("ephemeral certificate issued",
 			"session_id", sessionID,
 			"user", req.UserEmail,
@@ -113,6 +125,7 @@ func main() {
 			"ttl", ttl.String(),
 		)
 
+		// Sends back the temporary cert
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(IssueResponse{
 			ClientCertPEM: string(certPEM),
