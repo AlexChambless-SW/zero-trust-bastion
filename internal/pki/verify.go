@@ -7,8 +7,7 @@ import (
 	"fmt"
 )
 
-// VerifiedClaims holds the cryptographically authenticated identity and authorization
-// metadata extracted from a valid ephemeral client certificate.
+// VerifiedClaims holds authenticated identity and authorization claims.
 type VerifiedClaims struct {
 	UserEmail  string
 	TargetHost string
@@ -16,15 +15,14 @@ type VerifiedClaims struct {
 	SessionID  string
 }
 
-// Verifier validates incoming ephemeral client certificates against the trusted
-// Root and Intermediate CAs.
+// Verifier validates ephemeral certificates against the trusted CAs.
 type Verifier struct {
 	Roots         *x509.CertPool
 	Intermediates *x509.CertPool
 	Clock         Clock
 }
 
-// NewVerifier initializes a certificate verifier using the CA public certificates.
+// NewVerifier initializes the trusted root and intermediate pools.
 func NewVerifier(rootCert, intermediateCert *x509.Certificate, clock Clock) *Verifier {
 	if clock == nil {
 		clock = RealClock{}
@@ -42,8 +40,7 @@ func NewVerifier(rootCert, intermediateCert *x509.Certificate, clock Clock) *Ver
 	}
 }
 
-// VerifyClientCert cryptographically verifies the certificate chain, checks expiration
-// against the injected clock, and extracts custom OID claims.
+// VerifyClientCert verifies the chain and extracts required authorization claims.
 func (v *Verifier) VerifyClientCert(cert *x509.Certificate) (*VerifiedClaims, error) {
 	if cert == nil {
 		return nil, errors.New("nil client certificate")

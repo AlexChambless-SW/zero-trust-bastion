@@ -15,10 +15,7 @@ import (
 	"github.com/AlexChambless-SW/Project/internal/proxy"
 )
 
-	
 func main() {
-	
-	// Initialize logging and load the root and intermediate CA cerificates needed to verify clients and build chains
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	rootCert := loadCert("certs/root.crt", logger)

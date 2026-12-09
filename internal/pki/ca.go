@@ -12,15 +12,14 @@ import (
 	"time"
 )
 
-// Custom OIDs (Object Identifiers) to embed authorization metadata directly
-// into the X.509 certificate extensions.
+// Custom OIDs carry authorization claims in client certificates.
 var (
 	OIDTargetHost = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1, 1}
 	OIDRole       = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1, 2}
 	OIDSessionID  = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1, 3}
 )
 
-// Authority holds the Root and Intermediate Certificate Authorities.
+// Authority holds the root and intermediate CAs.
 type Authority struct {
 	RootCert         *x509.Certificate
 	RootKey          ed25519.PrivateKey
@@ -29,14 +28,13 @@ type Authority struct {
 	Clock            Clock
 }
 
-// NewAuthority generates an offline Root CA and signs an Intermediate CA.
+// NewAuthority creates a root CA and an intermediate CA.
 func NewAuthority(clock Clock) (*Authority, error) {
 	if clock == nil {
 		clock = RealClock{}
 	}
 	now := clock.Now()
 
-	// 1. Generate Root CA
 	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate root key: %w", err)
@@ -62,7 +60,6 @@ func NewAuthority(clock Clock) (*Authority, error) {
 		return nil, fmt.Errorf("parse root cert: %w", err)
 	}
 
-	// 2. Generate Intermediate CA signed by Root CA
 	intPub, intPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate intermediate key: %w", err)
@@ -98,7 +95,7 @@ func NewAuthority(clock Clock) (*Authority, error) {
 	}, nil
 }
 
-// MintClientCert issues a short-lived client X.509 certificate with embedded ABAC claims.
+// MintClientCert issues a short-lived, claim-bearing client certificate.
 func (a *Authority) MintClientCert(userEmail, targetHost, role, sessionID string, ttl time.Duration) (*x509.Certificate, ed25519.PrivateKey, error) {
 	now := a.Clock.Now()
 
@@ -143,7 +140,7 @@ func (a *Authority) MintClientCert(userEmail, targetHost, role, sessionID string
 	return cert, priv, nil
 }
 
-// MintServerCert issues a TLS server certificate for the Data Plane proxy.
+// MintServerCert issues a short-lived TLS server certificate.
 func (a *Authority) MintServerCert(dnsNames []string, ipAddresses []net.IP, ttl time.Duration) (*x509.Certificate, ed25519.PrivateKey, error) {
 	now := a.Clock.Now()
 

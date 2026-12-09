@@ -14,9 +14,7 @@ type staticClock struct {
 func (s staticClock) Now() time.Time { return s.t }
 
 func TestPolicyEngineEvaluation(t *testing.T) {
-	// Tuesday, Dec 1, 2026 at 10:00 AM UTC (inside business hours)
 	businessTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	// Tuesday, Dec 1, 2026 at 11:00 PM UTC (outside business hours)
 	afterHoursTime := time.Date(2026, 12, 1, 23, 0, 0, 0, time.UTC)
 
 	rules := []Rule{

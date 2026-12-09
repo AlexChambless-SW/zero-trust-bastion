@@ -16,8 +16,7 @@ import (
 	"github.com/AlexChambless-SW/Project/internal/policy"
 )
 
-// Server is the Zero-Trust Data Plane proxy that terminates mTLS connections,
-// verifies ephemeral client certificates, enforces ABAC policies, and relays authorized TCP streams.
+// Server terminates mTLS, verifies identities and policies, and relays authorized streams.
 type Server struct {
 	ListenAddr string
 	ServerCert tls.Certificate
@@ -25,14 +24,14 @@ type Server struct {
 	Policy     *policy.Engine
 	Logger     *slog.Logger
 
-	// DialBackend allows tests to inject mock targets or custom dialers.
+	// DialBackend allows tests to replace backend dialing.
 	DialBackend func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	listener net.Listener
 	mu       sync.Mutex
 }
 
-// NewServer configures a hardened mTLS Data Plane proxy.
+// NewServer configures the data-plane proxy.
 func NewServer(listenAddr string, serverCert tls.Certificate, verifier *pki.Verifier, pol *policy.Engine, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
@@ -50,14 +49,13 @@ func NewServer(listenAddr string, serverCert tls.Certificate, verifier *pki.Veri
 	}
 }
 
-// Start binds the TLS listener and begins accepting mTLS connections.
+// Start accepts connections until ctx is canceled.
 func (s *Server) Start(ctx context.Context) error {
 	tlsConfig := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{s.ServerCert},
 		ClientAuth:   tls.RequireAnyClientCert,
-		// VerifyPeerCertificate executes during the TLS 1.3 handshake.
-		// If this returns an error, the TLS handshake aborts immediately.
+		// Reject certificate or policy failures during the TLS handshake.
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
 				return errors.New("no client certificate provided")
@@ -97,7 +95,7 @@ func (s *Server) Start(ctx context.Context) error {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil // Graceful shutdown
+				return nil
 			}
 			s.Logger.Warn("failed to accept connection", "error", err)
 			continue
@@ -106,7 +104,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 }
 
-// Addr returns the bound network address (useful when binding to port :0 in tests).
+// Addr returns the listener address, or an empty string before binding.
 func (s *Server) Addr() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,13 +122,13 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 		return
 	}
 
-	// Explicitly drive the handshake with a deadline to prevent slowloris attacks.
+	// Bound handshake duration to reduce slow-client resource exhaustion.
 	_ = tlsConn.SetDeadline(time.Now().Add(10 * time.Second))
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		s.Logger.Warn("mTLS handshake rejected", "remote_addr", rawConn.RemoteAddr().String(), "error", err)
 		return
 	}
-	_ = tlsConn.SetDeadline(time.Time{}) // Clear deadline once authenticated
+	_ = tlsConn.SetDeadline(time.Time{})
 
 	state := tlsConn.ConnectionState()
 	if len(state.PeerCertificates) == 0 {
@@ -165,7 +163,6 @@ func (s *Server) handleConn(ctx context.Context, rawConn net.Conn) {
 	}
 	defer backendConn.Close()
 
-	// Bidirectional TCP stream relay
 	errCh := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(backendConn, tlsConn)

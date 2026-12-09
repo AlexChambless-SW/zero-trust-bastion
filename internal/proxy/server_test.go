@@ -37,7 +37,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 	startTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	clock := &mockClock{now: startTime}
 
-	// 1. Spin up a mock internal target service
 	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to start mock backend: %v", err)
@@ -58,7 +57,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 		}
 	}()
 
-	// 2. Initialize PKI Authority, Verifier, Policy Engine, and Server Cert
 	ca, err := pki.NewAuthority(clock)
 	if err != nil {
 		t.Fatalf("failed to create CA: %v", err)
@@ -88,7 +86,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 		PrivateKey:  serverKey,
 	}
 
-	// 3. Start the Zero-Trust Data Plane Proxy
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -113,7 +110,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 	rootPool := x509.NewCertPool()
 	rootPool.AddCert(ca.RootCert)
 
-	// 4. Test Happy Path: Valid cert + matching policy relays data
 	clientCert, clientKey, err := ca.MintClientCert(
 		"alex@company.com",
 		backendAddr,
@@ -155,7 +151,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 	}
 	_ = conn.Close()
 
-	// 5. Policy Rejection: Valid cert with unauthorized role is rejected at handshake
 	unauthCert, unauthKey, err := ca.MintClientCert(
 		"intern@company.com",
 		backendAddr,
@@ -184,7 +179,6 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 		polConn.Close()
 	}
 
-	// 6. Security Rejection: Connection with NO client certificate fails
 	noCertTLS := &tls.Config{
 		RootCAs:    rootPool,
 		ServerName: "localhost",
@@ -199,7 +193,7 @@ func TestMTLSProxyEndToEndAndSecurityRejections(t *testing.T) {
 		badConn.Close()
 	}
 
-	// 7. Security Rejection: Expired certificate (advance clock 6 minutes) fails
+	// Advance beyond the five-minute certificate lifetime.
 	clock.Advance(6 * time.Minute)
 	if expConn, err := tls.Dial("tcp", proxyAddr, validClientTLS); err == nil {
 		buf := make([]byte, 1)

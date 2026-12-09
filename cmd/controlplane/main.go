@@ -1,3 +1,4 @@
+// Package main implements the local control plane for PKI and certificate issuance.
 package main
 
 import (
@@ -15,36 +16,35 @@ import (
 	"github.com/AlexChambless-SW/Project/internal/policy"
 )
 
-// Define the JSON wire contract between the CLI client and the control plane
+// IssueRequest is the certificate issuance request contract.
 type IssueRequest struct {
 	UserEmail  string `json:"user_email"`
 	TargetHost string `json:"target_host"`
 	Role       string `json:"role"`
 }
 
+// IssueResponse contains an ephemeral client identity and its expiration.
 type IssueResponse struct {
 	ClientCertPEM string `json:"client_cert_pem"`
 	ClientKeyPEM  string `json:"client_key_pem"`
 	ExpiresAt     string `json:"expires_at"`
 }
 
-// Bootstrap the PKI authority at startup and write the CA trust bundle and data plane server cert
+// main bootstraps the PKI, policy engine, and loopback control-plane server.
 func main() {
-	
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	
+
 	ca, err := pki.NewAuthority(pki.RealClock{})
 	if err != nil {
 		logger.Error("failed to initialize PKI authority", "error", err)
 		os.Exit(1)
 	}
 
-	// Write public CA bundle so the Data Plane and CLI can verify trust
+	// Publish trust anchors for the data plane and CLI.
 	_ = os.MkdirAll("certs", 0755)
 	writeCertPEM("certs/root.crt", ca.RootCert.Raw)
 	writeCertPEM("certs/intermediate.crt", ca.IntermediateCert.Raw)
 
-	// Mint Data Plane server certificate
 	srvCert, srvKey, err := ca.MintServerCert(
 		[]string{"localhost"},
 		[]net.IP{net.ParseIP("127.0.0.1")},
@@ -56,23 +56,21 @@ func main() {
 	}
 	writeCertPEM("certs/dataplane.crt", srvCert.Raw)
 	srvKeyBytes, _ := x509.MarshalPKCS8PrivateKey(srvKey)
+	// Restrict the data-plane private key to the owner.
 	writeKeyPEM("certs/dataplane.key", srvKeyBytes)
 
-	// Configure ABAC Policy Engine
 	pol := policy.NewEngine([]policy.Rule{
 		{
 			Name:            "prod-and-local-access",
 			AllowedRoles:    []string{"db-admin", "sre"},
 			TargetPrefix:    "127.0.0.1:",
-			BusinessHours:   false, // Set to true in production to enforce 08:00-18:00 UTC
+			BusinessHours:   false,
 			RequireCorpMail: true,
 		},
 	}, pki.RealClock{})
 
-	// Creates an HTTP router to handle incoming request to the control plane
 	mux := http.NewServeMux()
 
-	// Registers the HTTP handler for minting short lived client certificates
 	mux.HandleFunc("POST /issue-cert", func(w http.ResponseWriter, r *http.Request) {
 		var req IssueRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -80,7 +78,6 @@ func main() {
 			return
 		}
 
-		// Generates a unique session ID and bundles the user's email, target, role, and session ID into claims for policy evaluation
 		sessionID := fmt.Sprintf("sess-%d", time.Now().UnixNano())
 		claims := &pki.VerifiedClaims{
 			UserEmail:  req.UserEmail,
@@ -89,23 +86,18 @@ func main() {
 			SessionID:  sessionID,
 		}
 
-		// Pre-screen request against ABAC policy before issuing credentials
 		if err := pol.Evaluate(claims); err != nil {
 			logger.Warn("certificate issuance denied by policy", "user", req.UserEmail, "role", req.Role, "target", req.TargetHost)
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
-		// Sets a short 5 minute liftime on the isssued client certificate
+		// Keep issued identities short-lived to limit replay exposure.
 		ttl := 5 * time.Minute
 		cert, privKey, err := ca.MintClientCert(req.UserEmail, req.TargetHost, req.Role, sessionID, ttl)
 		if err != nil {
 			http.Error(w, "failed to mint certificate", http.StatusInternalServerError)
 			return
 		}
-
-
-		// Encodes the private key into PKCS#8 
-		
 		privBytes, err := x509.MarshalPKCS8PrivateKey(privKey)
 		if err != nil {
 			http.Error(w, "failed to encode private key", http.StatusInternalServerError)
@@ -114,9 +106,6 @@ func main() {
 
 		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privBytes})
-
-
-		// Records log entry
 		logger.Info("ephemeral certificate issued",
 			"session_id", sessionID,
 			"user", req.UserEmail,
@@ -125,7 +114,6 @@ func main() {
 			"ttl", ttl.String(),
 		)
 
-		// Sends back the temporary cert
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(IssueResponse{
 			ClientCertPEM: string(certPEM),
@@ -133,7 +121,7 @@ func main() {
 			ExpiresAt:     cert.NotAfter.Format(time.RFC3339),
 		})
 	})
-
+	// Restrict certificate issuance to loopback so remote hosts cannot call it directly.
 	logger.Info("Control Plane listening", "addr", "127.0.0.1:8080")
 	if err := http.ListenAndServe("127.0.0.1:8080", mux); err != nil {
 		logger.Error("control plane stopped", "error", err)
